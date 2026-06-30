@@ -1,0 +1,95 @@
+trigger: none
+
+parameters:
+  - name: runHomepage
+    displayName: 'Homepage tests'
+    type: boolean
+    default: true
+  - name: runSearch
+    displayName: 'Search tests'
+    type: boolean
+    default: true
+  - name: runMap
+    displayName: 'Map tests'
+    type: boolean
+    default: true
+  - name: runFilters
+    displayName: 'Filter tests'
+    type: boolean
+    default: true
+  - name: runPropertyDetail
+    displayName: 'Property detail tests'
+    type: boolean
+    default: true
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: funda-secrets
+
+steps:
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.11'
+    displayName: 'Set up Python'
+
+  - script: |
+      python -m pip install --upgrade pip
+      pip install -r requirements.txt
+    displayName: 'Install dependencies'
+
+  - script: |
+      playwright install chromium
+      playwright install-deps chromium
+    displayName: 'Install Playwright browsers'
+
+  - bash: |
+      markers=()
+      [[ "${RUN_HOMEPAGE,,}" == "true" ]]        && markers+=("homepage")
+      [[ "${RUN_SEARCH,,}" == "true" ]]           && markers+=("search")
+      [[ "${RUN_MAP,,}" == "true" ]]              && markers+=("map")
+      [[ "${RUN_FILTERS,,}" == "true" ]]          && markers+=("filters")
+      [[ "${RUN_PROPERTY_DETAIL,,}" == "true" ]]  && markers+=("property_detail")
+
+      if [ ${#markers[@]} -eq 0 ]; then
+        echo "##[warning]No suites selected — skipping test run."
+        echo "##vso[task.setvariable variable=SKIP_TESTS]true"
+        echo "##vso[task.setvariable variable=MARKER_EXPR]"
+      else
+        expr=$(printf " or %s" "${markers[@]}")
+        expr="${expr# or }"
+        echo "Selected suites: $expr"
+        echo "##vso[task.setvariable variable=SKIP_TESTS]false"
+        echo "##vso[task.setvariable variable=MARKER_EXPR]$expr"
+      fi
+    displayName: 'Build marker expression'
+    env:
+      RUN_HOMEPAGE:        ${{ parameters.runHomepage }}
+      RUN_SEARCH:          ${{ parameters.runSearch }}
+      RUN_MAP:             ${{ parameters.runMap }}
+      RUN_FILTERS:         ${{ parameters.runFilters }}
+      RUN_PROPERTY_DETAIL: ${{ parameters.runPropertyDetail }}
+
+  - script: |
+      pytest -m "$(MARKER_EXPR)" -v -n auto --junitxml=reports/junit.xml
+    displayName: 'Run smoke tests'
+    condition: and(succeeded(), ne(variables['SKIP_TESTS'], 'true'))
+    env:
+      FUNDA_USER_AGENT: $(FUNDA_USER_AGENT)
+      BASE_URL: $(BASE_URL)
+
+  - task: PublishTestResults@2
+    inputs:
+      testResultsFormat: 'JUnit'
+      testResultsFiles: 'reports/junit.xml'
+      failTaskOnFailedTests: true
+    displayName: 'Publish test results'
+    condition: always()
+
+  - task: PublishAllureReport@2
+    inputs:
+      testResultsDir: 'allure-results'
+      reportName: 'Allure Report'
+    displayName: 'Generate and publish Allure report'
+    condition: always()
